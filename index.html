@@ -946,6 +946,130 @@ function openRules() {
   });
 }
 MoreItems.push({ icon: '📥', label: 'Importar resumen de Mercado Pago', action: openImport }, { icon: '🧠', label: 'Reglas aprendidas', action: openRules });
+/* =========================================================
+   PRESUPUESTOS AUTOMÁTICOS
+   ========================================================= */
+// Promedios de los meses cerrados anteriores (hasta 6, idealmente 3 o más)
+function history(refYM, maxMonths = 6) {
+  const months = [];
+  for (let i = 1; i <= 24 && months.length < maxMonths; i++) {
+    const m = addMonths(refYM, -i);
+    if (txOfMonth(m).length) months.push(m);
+  }
+  const avgCat = {}; let ing = 0, gas = 0;
+  for (const m of months) {
+    const t = totals(m); ing += t.ing; gas += t.gas;
+    for (const c of byCategory(m, 'gasto')) avgCat[c.id || ''] = (avgCat[c.id || ''] || 0) + c.total;
+  }
+  const n = months.length || 1;
+  Object.keys(avgCat).forEach(k => avgCat[k] /= n);
+  return { months, avgIng: ing / n, avgGas: gas / n, avgCat };
+}
+// Propuesta: lo que gastás en promedio, recortado para que entre en lo que ganás
+// dejando un 10% para ahorro. Redondeado a $1.000.
+function proposeBudgets(refYM) {
+  const h = history(refYM);
+  const target = h.avgIng > 0 ? h.avgIng * 0.9 : h.avgGas;
+  const factor = h.avgGas > target && h.avgGas > 0 ? target / h.avgGas : 1;
+  const out = {};
+  for (const c of cats('gasto')) out[c.id] = Math.round(((h.avgCat[c.id] || 0) * factor) / 1000) * 1000;
+  return { ...h, factor, proposal: out };
+}
+const budgetOf = catId => +(S.data.budgets.find(b => b.category_id === catId)?.amount || 0);
+
+function budgetStatus(ym) {
+  const spent = Object.fromEntries(byCategory(ym, 'gasto').map(c => [c.id || '', c.total]));
+  const rows = cats('gasto').map(c => ({ c, budget: budgetOf(c.id), spent: spent[c.id] || 0 }))
+    .filter(r => r.budget > 0 || r.spent > 0)
+    .map(r => ({ ...r, p: r.budget ? (r.spent / r.budget) * 100 : (r.spent ? Infinity : 0) }))
+    .sort((a, b) => b.p - a.p);
+  const totalBudget = rows.reduce((s, r) => s + r.budget, 0);
+  const totalSpent = Object.values(spent).reduce((s, v) => s + v, 0);
+  return { rows, totalBudget, totalSpent, alerts: rows.filter(r => r.budget > 0 && r.p >= 80) };
+}
+// Cuánto queda por día en el resto del mes (si es el mes actual)
+function perDay(ym) {
+  const st = budgetStatus(ym), t = totals(ym);
+  const isCur = ym === curYM();
+  const left = isCur ? daysIn(ym) - Number(todayISO().slice(8)) + 1 : (ym > curYM() ? daysIn(ym) : 0);
+  const base = st.totalBudget > 0 ? st.totalBudget : t.ing;
+  const remaining = base - st.totalSpent;
+  return { left, remaining, perDay: left > 0 ? remaining / left : 0, basis: st.totalBudget > 0 ? 'presupuesto' : 'ingresos' };
+}
+function alertsHTML(ym) {
+  const { alerts } = budgetStatus(ym);
+  return alerts.map(a => `<div class="alert ${a.p >= 100 ? 'x' : ''}">${a.p >= 100 ? '⛔' : '⚠️'} <b>${esc(a.c.name)}</b>: ${a.p >= 100 ? 'te pasaste del presupuesto' : 'llegaste al ' + pct(a.p)} (${money0(a.spent)} de ${money0(a.budget)})</div>`).join('');
+}
+function barHTML(r) {
+  const w = r.budget ? Math.min(100, r.p) : 100;
+  const cls = !r.budget ? 'w' : r.p >= 100 ? 'x' : r.p >= 80 ? 'w' : '';
+  return `<div style="margin:12px 0">
+    <div class="row" style="justify-content:space-between;font-size:14px;margin-bottom:5px">
+      <span style="flex:1;display:flex;align-items:center;gap:6px"><span class="dot" style="background:${r.c.color}"></span><b>${esc(r.c.name)}</b></span>
+      <span style="flex:none" class="${cls === 'x' ? 'out' : ''}">${money0(r.spent)} <span class="muted">/ ${r.budget ? money0(r.budget) : 'sin presupuesto'}</span></span></div>
+    <div class="bar"><i class="${cls}" style="width:${w}%"></i></div>
+    ${r.budget ? `<small class="muted">${r.p >= 100 ? `Excedido por ${money0(r.spent - r.budget)}` : `Quedan ${money0(r.budget - r.spent)} · ${pct(r.p)}`}</small>` : ''}</div>`;
+}
+
+function openBudgetEditor() {
+  const ym = S.ui.month;
+  const pr = proposeBudgets(ym);
+  sheet(`<h3>Presupuesto mensual por categoría</h3>
+    <div class="card" style="margin-top:0;font-size:14px">
+      ${pr.months.length ? `Promedio de ${pr.months.length} ${pr.months.length === 1 ? 'mes' : 'meses'} (${pr.months.map(m => monthName(m, true)).reverse().join(', ')}):<br>
+      Ingresos <b class="in">${money0(pr.avgIng)}</b> · Gastos <b class="out">${money0(pr.avgGas)}</b>
+      ${pr.factor < 1 ? `<br><span class="warn">Gastás más de lo que entra: la propuesta recorta un ${pct((1 - pr.factor) * 100)} para dejarte un 10% de ahorro.</span>` : '<br>La propuesta deja al menos un 10% de tus ingresos para ahorrar.'}
+      ${pr.months.length < 3 ? '<br><span class="muted">Con 3 meses o más de datos la propuesta es más precisa.</span>' : ''}`
+      : 'Todavía no hay meses anteriores con datos. Cargá tus montos a mano o importá resúmenes de MP.'}
+    </div>
+    <div class="row" style="margin-bottom:6px"><button class="btn sec small" id="bUse">Usar propuesta</button><button class="btn sec small" id="bClear">Poner todo en 0</button></div>
+    <table class="bud"><tbody>${cats('gasto').map(c => `<tr>
+      <td><span class="dot" style="background:${c.color}"></span> ${esc(c.name)}<br><small class="muted">prom. ${money0(pr.avgCat[c.id] || 0)}</small></td>
+      <td style="text-align:right"><input class="i" inputmode="numeric" data-id="${c.id}" value="${budgetOf(c.id) ? Math.round(budgetOf(c.id)).toLocaleString('es-AR') : ''}" placeholder="0"></td></tr>`).join('')}</tbody></table>
+    <div class="row muted" style="justify-content:space-between;margin-top:10px"><span>Total</span><b id="bTot" style="flex:none"></b></div>
+    <button class="btn" id="bSave" style="margin-top:14px">Guardar presupuesto</button>`, (el, close) => {
+    const tot = () => { $('#bTot', el).textContent = money0($$('input[data-id]', el).reduce((s, i) => s + (parseAmount(i.value) || 0), 0)); };
+    $$('input[data-id]', el).forEach(i => i.oninput = tot);
+    $('#bUse', el).onclick = () => { $$('input[data-id]', el).forEach(i => { const v = pr.proposal[i.dataset.id] || 0; i.value = v ? v.toLocaleString('es-AR') : ''; }); tot(); };
+    $('#bClear', el).onclick = () => { $$('input[data-id]', el).forEach(i => i.value = ''); tot(); };
+    $('#bSave', el).onclick = () => {
+      for (const i of $$('input[data-id]', el)) {
+        const amount = Math.max(0, parseAmount(i.value) || 0);
+        const ex = S.data.budgets.find(b => b.category_id === i.dataset.id);
+        if (ex && +ex.amount === amount) continue;
+        if (!ex && !amount) continue;
+        put('budgets', { id: ex?.id || uuid(), category_id: i.dataset.id, amount, created_at: ex?.created_at || new Date().toISOString() }, { silent: true });
+      }
+      commit(); close(); toast('Presupuesto guardado');
+    };
+    tot();
+  });
+}
+
+addView('budget', {
+  label: 'Presupuesto', icon: '🎯', order: 30,
+  render(main) {
+    const ym = S.ui.month, st = budgetStatus(ym), pd = perDay(ym), t = totals(ym);
+    const hasBudget = st.totalBudget > 0;
+    main.innerHTML = `
+      ${hasBudget ? '' : `<div class="card"><b>Armemos tu presupuesto</b><p class="muted" style="margin:6px 0 12px;font-size:14px">Calculo una propuesta por categoría con el promedio de tus últimos meses y lo que ganás. Después la ajustás.</p><button class="btn" id="bOpen1">Calcular propuesta</button></div>`}
+      <div class="grid2">
+        <div class="stat"><small>${pd.left > 0 ? `Por día (${pd.left} ${pd.left === 1 ? 'día' : 'días'})` : 'Te quedó'}</small><b class="${pd.remaining < 0 ? 'out' : 'in'}">${pd.left > 0 ? money0(pd.perDay) : money0(pd.remaining)}</b></div>
+        <div class="stat"><small>Disponible del ${pd.basis}</small><b class="${pd.remaining < 0 ? 'out' : ''}">${money0(pd.remaining)}</b></div>
+      </div>
+      ${alertsHTML(ym)}
+      <div class="card">
+        <h2>Gastado vs. presupuestado</h2>
+        ${hasBudget ? `<div class="row" style="justify-content:space-between;font-size:14px"><span>Total</span><b style="flex:none">${money0(st.totalSpent)} / ${money0(st.totalBudget)}</b></div>
+          <div class="bar" style="height:14px;margin-top:6px"><i class="${st.totalSpent >= st.totalBudget ? 'x' : st.totalSpent >= st.totalBudget * .8 ? 'w' : ''}" style="width:${Math.min(100, st.totalSpent / st.totalBudget * 100)}%"></i></div>` : ''}
+        ${st.rows.length ? st.rows.map(barHTML).join('') : '<div class="empty">Sin gastos ni presupuesto este mes.</div>'}
+      </div>
+      ${hasBudget ? '<button class="btn sec" id="bOpen2">Ajustar presupuesto</button>' : ''}
+      <p class="muted" style="font-size:13px;text-align:center">Ingresos del mes: ${money0(t.ing)}</p>`;
+    $('#bOpen1', main)?.addEventListener('click', openBudgetEditor);
+    $('#bOpen2', main)?.addEventListener('click', openBudgetEditor);
+  },
+});
 
 /* ---------- inicio ---------- */
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
