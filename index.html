@@ -1070,6 +1070,71 @@ addView('budget', {
     $('#bOpen2', main)?.addEventListener('click', openBudgetEditor);
   },
 });
+/* =========================================================
+   DASHBOARD
+   ========================================================= */
+function donutSVG(parts, size = 132) {
+  const total = parts.reduce((s, p) => s + p.v, 0);
+  const r = 52, C = 2 * Math.PI * r;
+  let off = 0;
+  const segs = total ? parts.map(p => {
+    const len = (p.v / total) * C;
+    const s = `<circle r="${r}" cx="66" cy="66" fill="none" stroke="${p.color}" stroke-width="20" stroke-dasharray="${len} ${C - len}" stroke-dashoffset="${-off}" transform="rotate(-90 66 66)"/>`;
+    off += len; return s;
+  }).join('') : `<circle r="${r}" cx="66" cy="66" fill="none" stroke="var(--chip)" stroke-width="20"/>`;
+  return `<svg width="${size}" height="${size}" viewBox="0 0 132 132">${segs}
+    <text x="66" y="62" text-anchor="middle" font-size="11" fill="var(--muted)">gastos</text>
+    <text x="66" y="80" text-anchor="middle" font-size="14" font-weight="700" fill="var(--text)">${esc(compact(total))}</text></svg>`;
+}
+const compact = n => n >= 1e6 ? '$' + (n / 1e6).toLocaleString('es-AR', { maximumFractionDigits: 1 }) + 'M' : n >= 1e3 ? '$' + Math.round(n / 1e3).toLocaleString('es-AR') + 'k' : money0(n);
+
+function evolutionHTML(ym, n = 6) {
+  const months = Array.from({ length: n }, (_, i) => addMonths(ym, i - n + 1));
+  const data = months.map(m => ({ m, ...totals(m) }));
+  const max = Math.max(1, ...data.map(d => Math.max(d.ing, d.gas)));
+  return `<div class="bars">${data.map(d => `<div class="col">
+      <div class="pair"><i style="height:${d.ing / max * 100}%;background:var(--in)" title="Ingresos ${money0(d.ing)}"></i><i style="height:${d.gas / max * 100}%;background:var(--out)" title="Gastos ${money0(d.gas)}"></i></div>
+      <small>${monthName(d.m, true)}</small></div>`).join('')}</div>
+    <div class="row muted" style="font-size:12px;justify-content:center;gap:14px;margin-top:6px"><span style="flex:none"><span class="dot" style="background:var(--in)"></span> Ingresos</span><span style="flex:none"><span class="dot" style="background:var(--out)"></span> Gastos</span></div>`;
+}
+const delta = (a, b) => b ? ((a - b) / b) * 100 : null;
+const deltaHTML = (d, invert) => d === null ? '<span class="muted">—</span>' : `<span class="${(d > 0) !== !!invert ? 'out' : 'in'}">${d > 0 ? '▲' : '▼'} ${pct(Math.abs(d))}</span>`;
+
+addView('home', {
+  label: 'Inicio', icon: '⌂', order: 10, title: 'Resumen',
+  render(main) {
+    const ym = S.ui.month, prev = addMonths(ym, -1);
+    const t = totals(ym), tp = totals(prev);
+    const ahorro = t.ing > 0 ? (t.bal / t.ing) * 100 : 0;
+    const cat = byCategory(ym, 'gasto'), catPrev = Object.fromEntries(byCategory(prev, 'gasto').map(c => [c.id || '', c.total]));
+    const top = cat.slice(0, 6).map(c => ({ ...c, name: catName(c.id), color: catColor(c.id) }));
+    const rest = cat.slice(6).reduce((s, c) => s + c.total, 0);
+    const parts = [...top.map(c => ({ v: c.total, color: c.color })), ...(rest ? [{ v: rest, color: '#94a3b8' }] : [])];
+    const pd = typeof perDay === 'function' ? perDay(ym) : null;
+    const recent = txOfMonth(ym).sort((a, b) => b.date.localeCompare(a.date) || String(b.created_at).localeCompare(String(a.created_at))).slice(0, 5);
+    const ingFijo = txOfMonth(ym).filter(x => x.type === 'ingreso' && x.income_kind === 'fijo').reduce((s, x) => s + +x.amount, 0);
+    main.innerHTML = `
+      <div class="grid2">
+        <div class="stat"><small>Ingresos</small><b class="in">${money0(t.ing)}</b><small>${ingFijo ? `fijos ${money0(ingFijo)} · var. ${money0(t.ing - ingFijo)}` : deltaHTML(delta(t.ing, tp.ing), true) + ' vs. mes ant.'}</small></div>
+        <div class="stat"><small>Gastos</small><b class="out">${money0(t.gas)}</b><small>${deltaHTML(delta(t.gas, tp.gas))} vs. mes ant.</small></div>
+        <div class="stat"><small>Balance</small><b class="${t.bal < 0 ? 'out' : ''}">${money0(t.bal)}</b><small>ahorro ${pct(ahorro)} de lo ganado</small></div>
+        <div class="stat"><small>${pd && pd.left > 0 ? 'Podés gastar por día' : 'Ahorro del mes'}</small><b class="${(pd?.left > 0 ? pd.perDay : t.bal) < 0 ? 'out' : 'in'}">${pd && pd.left > 0 ? money0(pd.perDay) : money0(Math.max(0, t.bal))}</b><small>${pd && pd.left > 0 ? `${pd.left} días · según ${pd.basis}` : ''}</small></div>
+      </div>
+      ${typeof alertsHTML === 'function' ? alertsHTML(ym) : ''}
+      <div class="card"><h2>Gastos por categoría</h2>
+        ${cat.length ? `<div class="donut-wrap">${donutSVG(parts)}<div class="legend" style="flex:1;min-width:0">${top.map(c => `<div><span class="dot" style="background:${c.color}"></span><span class="n">${esc(c.name)}</span><b>${pct(c.total / t.gas * 100)}</b></div>`).join('')}${rest ? `<div><span class="dot" style="background:#94a3b8"></span><span class="n">Resto</span><b>${pct(rest / t.gas * 100)}</b></div>` : ''}</div></div>` : '<div class="empty">Sin gastos este mes. Tocá <b>+</b> para cargar el primero.</div>'}
+      </div>
+      ${cat.length ? `<div class="card"><h2>Dónde más gastás · vs. ${monthName(prev, true)}</h2><ul class="list">${top.slice(0, 5).map(c => `<li class="tx" style="padding:10px 2px">
+          <div class="ico" style="background:${c.color};width:30px;height:30px;border-radius:9px;font-size:13px">${esc(c.name[0])}</div>
+          <div class="mid"><b>${esc(c.name)}</b><small>antes ${money0(catPrev[c.id || ''] || 0)}</small></div>
+          <div style="text-align:right"><b>${money0(c.total)}</b><br><small>${deltaHTML(delta(c.total, catPrev[c.id || ''] || 0))}</small></div></li>`).join('')}</ul></div>` : ''}
+      <div class="card"><h2>Evolución mes a mes</h2>${evolutionHTML(ym)}</div>
+      <div class="card" style="padding:12px 14px 4px"><h2>Últimos movimientos</h2>${recent.length ? `<ul class="list">${recent.map(txRow).join('')}</ul>` : '<div class="empty">Nada por acá todavía.</div>'}</div>
+      ${S.data.transactions.length ? '' : `<button class="btn sec" id="hImp">📥 Importar resumen de Mercado Pago</button>`}`;
+    bindTxRows(main);
+    $('#hImp', main)?.addEventListener('click', () => openImport());
+  },
+});
 
 /* ---------- inicio ---------- */
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
