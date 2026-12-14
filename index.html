@@ -113,6 +113,106 @@ input.i,select.i,textarea.i{width:100%;border:1px solid var(--line);background:v
 table.bud{width:100%;border-collapse:collapse;font-size:14px}
 table.bud td{padding:8px 4px;border-bottom:1px solid var(--line)}
 table.bud input{width:110px;text-align:right;min-height:40px;padding:6px 8px}
+
+/* Desktop & wide-screen responsive layout without excessive scrolling */
+@media (min-width: 820px) {
+  body {
+    padding-bottom: 24px;
+  }
+  header.top {
+    position: fixed;
+    top: 0;
+    left: 220px;
+    right: 0;
+    padding: 12px 24px;
+    background: var(--bg);
+    border-bottom: 1px solid var(--line);
+    z-index: 8;
+  }
+  nav.tabs {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    right: auto;
+    width: 220px;
+    flex-direction: column;
+    justify-content: flex-start;
+    align-items: stretch;
+    gap: 6px;
+    padding: 18px 12px;
+    border-top: 0;
+    border-right: 1px solid var(--line);
+  }
+  nav.tabs button {
+    flex-direction: row;
+    justify-content: flex-start;
+    gap: 12px;
+    font-size: 14px;
+    padding: 11px 14px;
+    min-width: 0;
+  }
+  nav.tabs button .ic {
+    font-size: 18px;
+  }
+  nav.tabs .fab .fab-txt { display: inline !important; font-weight: 600; }
+  nav.tabs .fab {
+    order: 99;
+    width: 100%;
+    height: auto;
+    min-height: 46px;
+    margin-top: 12px;
+    border-radius: 14px;
+    font-size: 15px;
+    gap: 8px;
+    box-shadow: 0 4px 12px rgba(15,118,110,.3);
+  }
+  main {
+    margin-left: 220px;
+    margin-right: 0;
+    max-width: none;
+    padding: 72px 24px 24px;
+  }
+  /* Multi-column bento grid on desktop to reduce vertical scroll */
+  main > .grid2 {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .card {
+    margin: 10px 0;
+    padding: 14px 16px;
+  }
+  .donut-wrap {
+    gap: 20px;
+  }
+  .bars {
+    height: 125px;
+  }
+  .sheet-bg {
+    align-items: center;
+    padding: 20px;
+  }
+  .sheet {
+    border-radius: 20px;
+    max-height: 86vh;
+    padding: 14px 20px 20px;
+  }
+  .toast {
+    bottom: 24px;
+  }
+}
+
+@media (min-width: 1100px) {
+  .dash-grid {
+    display: grid;
+    grid-template-columns: 1.15fr 1fr;
+    gap: 12px;
+    align-items: start;
+  }
+  .dash-grid > .card {
+    margin: 0;
+  }
+}
 </style>
 </head>
 <body>
@@ -337,7 +437,7 @@ function shell() {
     <main id="main"></main>
     <nav class="tabs">
       ${tabs.slice(0, mid).map(btn).join('')}
-      <button class="fab" id="fab" aria-label="Cargar gasto">+</button>
+      <button class="fab" id="fab" aria-label="Cargar movimiento"><span class="fab-plus">+</span><span class="fab-txt" style="display:none">Nuevo</span></button>
       ${tabs.slice(mid).map(btn).join('')}
       ${Views.more ? btn('more') : ''}
     </nav>`;
@@ -1100,15 +1200,17 @@ addView('home', {
         <div class="stat"><small>${pd && pd.left > 0 ? 'Podés gastar por día' : 'Ahorro del mes'}</small><b class="${(pd?.left > 0 ? pd.perDay : t.bal) < 0 ? 'out' : 'in'}">${pd && pd.left > 0 ? money0(pd.perDay) : money0(Math.max(0, t.bal))}</b><small>${pd && pd.left > 0 ? `${pd.left} días · según ${pd.basis}` : ''}</small></div>
       </div>
       ${typeof alertsHTML === 'function' ? alertsHTML(ym) : ''}
-      <div class="card"><h2>Gastos por categoría</h2>
-        ${cat.length ? `<div class="donut-wrap">${donutSVG(parts)}<div class="legend" style="flex:1;min-width:0">${top.map(c => `<div><span class="dot" style="background:${c.color}"></span><span class="n">${esc(c.name)}</span><b>${pct(c.total / t.gas * 100)}</b></div>`).join('')}${rest ? `<div><span class="dot" style="background:#94a3b8"></span><span class="n">Resto</span><b>${pct(rest / t.gas * 100)}</b></div>` : ''}</div></div>` : '<div class="empty">Sin gastos este mes. Tocá <b>+</b> para cargar el primero.</div>'}
+      <div class="dash-grid">
+        <div class="card"><h2>Gastos por categoría</h2>
+          ${cat.length ? `<div class="donut-wrap">${donutSVG(parts)}<div class="legend" style="flex:1;min-width:0">${top.map(c => `<div><span class="dot" style="background:${c.color}"></span><span class="n">${esc(c.name)}</span><b>${pct(c.total / t.gas * 100)}</b></div>`).join('')}${rest ? `<div><span class="dot" style="background:#94a3b8"></span><span class="n">Resto</span><b>${pct(rest / t.gas * 100)}</b></div>` : ''}</div></div>` : '<div class="empty">Sin gastos este mes. Tocá <b>+</b> para cargar el primero.</div>'}
+        </div>
+        ${cat.length ? `<div class="card"><h2>Dónde más gastás · vs. ${monthName(prev, true)}</h2><ul class="list">${top.slice(0, 5).map(c => `<li class="tx" style="padding:8px 2px">
+            <div class="ico" style="background:${c.color};width:30px;height:30px;border-radius:9px;font-size:13px">${esc(c.name[0])}</div>
+            <div class="mid"><b>${esc(c.name)}</b><small>antes ${money0(catPrev[c.id || ''] || 0)}</small></div>
+            <div style="text-align:right"><b>${money0(c.total)}</b><br><small>${deltaHTML(delta(c.total, catPrev[c.id || ''] || 0))}</small></div></li>`).join('')}</ul></div>` : ''}
+        <div class="card"><h2>Evolución mes a mes</h2>${evolutionHTML(ym)}</div>
+        <div class="card" style="padding:12px 14px 4px"><h2>Últimos movimientos</h2>${recent.length ? `<ul class="list">${recent.map(txRow).join('')}</ul>` : '<div class="empty">Nada por acá todavía.</div>'}</div>
       </div>
-      ${cat.length ? `<div class="card"><h2>Dónde más gastás · vs. ${monthName(prev, true)}</h2><ul class="list">${top.slice(0, 5).map(c => `<li class="tx" style="padding:10px 2px">
-          <div class="ico" style="background:${c.color};width:30px;height:30px;border-radius:9px;font-size:13px">${esc(c.name[0])}</div>
-          <div class="mid"><b>${esc(c.name)}</b><small>antes ${money0(catPrev[c.id || ''] || 0)}</small></div>
-          <div style="text-align:right"><b>${money0(c.total)}</b><br><small>${deltaHTML(delta(c.total, catPrev[c.id || ''] || 0))}</small></div></li>`).join('')}</ul></div>` : ''}
-      <div class="card"><h2>Evolución mes a mes</h2>${evolutionHTML(ym)}</div>
-      <div class="card" style="padding:12px 14px 4px"><h2>Últimos movimientos</h2>${recent.length ? `<ul class="list">${recent.map(txRow).join('')}</ul>` : '<div class="empty">Nada por acá todavía.</div>'}</div>
       ${S.data.transactions.length ? '' : `<button class="btn sec" id="hImp">📥 Importar resumen de Mercado Pago</button>`}`;
     bindTxRows(main);
     $('#hImp', main)?.addEventListener('click', () => openImport());
