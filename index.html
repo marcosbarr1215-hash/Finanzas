@@ -118,18 +118,10 @@ table.bud input{width:110px;text-align:right;min-height:40px;padding:6px 8px}
 <body>
 <div id="app"></div>
 <script type="module">
-/* =========================================================
-   FINANZAS PERSONALES · PWA en un solo HTML
-   Datos: Supabase (con caché local y cola offline)
-   ========================================================= */
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 
-// Podés dejar tus credenciales acá, o cargarlas desde la pantalla de configuración
-// (se guardan solo en este dispositivo). La anon key es pública por diseño:
-// la seguridad la dan el login y las políticas RLS del esquema.
 const CONFIG = { url: '', anonKey: '' };
 
-/* ---------- utilidades ---------- */
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -149,24 +141,23 @@ const monthName = (ym, short) => { const [y, m] = ym.split('-').map(Number); con
 const dayLabel = iso => { const [y, m, d] = iso.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long' }); };
 const shortDate = iso => { const [y, m, d] = iso.split('-'); return `${d}/${m}/${y.slice(2)}`; };
 
-// "1.234,56" · "1234,5" · "1234.50" · "1.500" → número
 function parseAmount(s) {
   if (typeof s === 'number') return s;
   let t = String(s ?? '').replace(/[^\d,.\-]/g, '');
   if (!t) return NaN;
   const neg = t.includes('-'); t = t.replace(/-/g, '');
   const lc = t.lastIndexOf(','), ld = t.lastIndexOf('.');
-  if (lc > -1 && ld > -1) {               // ambos: el último es el decimal
+  if (lc > -1 && ld > -1) {
     t = lc > ld ? t.replace(/\./g, '').replace(',', '.') : t.replace(/,/g, '');
-  } else if (lc > -1) {                    // solo coma
+  } else if (lc > -1) {
     t = /,\d{3}$/.test(t) && (t.match(/,/g) || []).length > 1 ? t.replace(/,/g, '') : t.replace(/\./g, '').replace(',', '.');
-  } else if (ld > -1) {                    // solo punto
+  } else if (ld > -1) {
     if (/^\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, '');
   }
   const n = parseFloat(t);
   return isNaN(n) ? NaN : (neg ? -n : n);
 }
-const norm = s => String(s ?? '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9ñ ]/g, ' ').replace(/\s+/g, ' ').trim();
+const norm = s => String(s ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9ñ ]/g, ' ').replace(/\s+/g, ' ').trim();
 
 const METHODS = ['Efectivo', 'Débito', 'Crédito', 'Mercado Pago', 'Transferencia'];
 const DEFAULT_CATS = [
@@ -178,7 +169,6 @@ const DEFAULT_CATS = [
   ['Sueldo', '#10b981', 'ingreso'], ['Otros ingresos', '#84cc16', 'ingreso'],
 ];
 
-/* ---------- estado y almacenamiento local ---------- */
 const TABLES = ['categories', 'transactions', 'recurring', 'budgets', 'rules'];
 const LS = { data: 'fin_data', queue: 'fin_queue', cfg: 'fin_cfg', ui: 'fin_ui' };
 const S = {
@@ -199,7 +189,6 @@ const catById = id => S.data.categories.find(c => c.id === id);
 const catColor = id => catById(id)?.color || '#94a3b8';
 const catName = id => catById(id)?.name || 'Sin categoría';
 
-/* ---------- escritura: local primero, después la nube ---------- */
 function put(table, row, { silent } = {}) {
   if (!S.user?.id) return;
   row.user_id = S.user.id;
@@ -233,9 +222,8 @@ async function flush() {
       else ({ error } = await S.sb.from(q.t).delete().eq('id', q.id).eq('user_id', S.user.id));
       if (error) {
         const net = !error.code && /fetch|network|Failed/i.test(error.message || '');
-        if (net) break;                       // sin conexión: queda en cola
+        if (net) break;
         if (error.code === '23505' && q.t === 'transactions') {
-          // ya existe (recurrente o importado desde otro dispositivo): lo descartamos
           S.data.transactions = S.data.transactions.filter(r => r.id !== q.row.id);
           S.queue.shift(); saveLocal();
           continue;
@@ -253,7 +241,7 @@ async function flush() {
 async function pull() {
   if (!S.sb || !S.user || !navigator.onLine) return false;
   await flush();
-  if (S.queue.length) return false;            // no pisar cambios sin subir
+  if (S.queue.length) return false;
   try {
     const res = await Promise.all(TABLES.map(t => S.sb.from(t).select('*').range(0, 19999)));
     if (res.some(r => r.error)) throw res.find(r => r.error).error;
@@ -275,14 +263,12 @@ window.addEventListener('online', async () => { await pull(); afterSync(); });
 window.addEventListener('offline', setSyncDot);
 document.addEventListener('visibilitychange', async () => { if (!document.hidden && S.user) { await pull(); afterSync(); } });
 
-/* ---------- arranque de datos ---------- */
 function seedCategories() {
   if (!S.pulledOnce || S.data.categories.length) return false;
   DEFAULT_CATS.forEach(([name, color, kind], i) => put('categories', { id: uuid(), name, color, kind, sort: i }, { silent: true }));
   return true;
 }
 
-// Gastos/ingresos fijos: crea el movimiento de cada mes (sin duplicar)
 function generateRecurring() {
   if (!S.pulledOnce) return false;
   const now = curYM(), today = Number(todayISO().slice(8));
@@ -316,7 +302,6 @@ function afterSync() {
   if (a || b) commit(); else render();
 }
 
-/* ---------- consultas ---------- */
 const txOfMonth = ym => S.data.transactions.filter(t => ymOf(t.date) === ym);
 function totals(ym) {
   let ing = 0, gas = 0;
@@ -329,10 +314,9 @@ function byCategory(ym, type = 'gasto') {
   return Object.entries(m).map(([id, total]) => ({ id: id || null, total })).sort((a, b) => b.total - a.total);
 }
 
-/* ---------- UI: armazón ---------- */
-const Views = {};       // tab -> { label, icon, render(main) }
+const Views = {};
 const TabOrder = [];
-const MoreItems = [];   // { icon, label, action }
+const MoreItems = [];
 const addView = (key, v) => { Views[key] = v; TabOrder.push(key); TabOrder.sort((a, b) => (Views[a].order || 50) - (Views[b].order || 50)); };
 
 function applyTheme() {
@@ -374,7 +358,6 @@ function render() {
   setSyncDot();
 }
 
-/* ---------- hojas (bottom sheets) y avisos ---------- */
 function sheet(html, onMount) {
   const bg = document.createElement('div');
   bg.className = 'sheet-bg';
@@ -407,8 +390,6 @@ function txRow(t) {
 }
 function bindTxRows(el) { $$('.tx[data-id]', el).forEach(li => li.onclick = () => openTxSheet(S.data.transactions.find(t => t.id === li.dataset.id))); }
 
-/* ---------- carga rápida / edición de movimiento ---------- */
-// Carga en 3 toques: [+] → escribir monto → tocar categoría (se guarda solo)
 function openTxSheet(tx) {
   const editing = !!tx;
   const st = tx ? { ...tx } : { id: uuid(), type: 'gasto', amount: '', category_id: null, date: todayISO(), note: '', method: S.ui.lastMethod, income_kind: 'variable' };
@@ -434,7 +415,6 @@ function openTxSheet(tx) {
     const paint = () => {
       $$('#tType button', el).forEach(b => b.classList.toggle('on', b.dataset.v === st.type));
       const list = cats(st.type === 'ingreso' ? 'ingreso' : 'gasto');
-      // las más usadas primero
       const use = {}; S.data.transactions.forEach(t => use[t.category_id] = (use[t.category_id] || 0) + 1);
       list.sort((a, b) => (use[b.id] || 0) - (use[a.id] || 0));
       $('#tCats', el).innerHTML = list.map(c => `<button class="chip ${st.category_id === c.id ? 'on' : ''}" data-id="${c.id}"><span class="dot" style="background:${c.color}"></span>${esc(c.name)}</button>`).join('') || '<span class="muted">Creá categorías en Más → Categorías</span>';
@@ -470,7 +450,6 @@ function openTxSheet(tx) {
   });
 }
 
-/* ---------- login y configuración ---------- */
 function getCfg() {
   try { const c = JSON.parse(localStorage.getItem(LS.cfg) || 'null'); if (c?.url) return c; } catch {}
   return CONFIG.url ? CONFIG : null;
@@ -562,9 +541,6 @@ async function logout() {
   S.user = null; loginScreen();
 }
 
-/* =========================================================
-   MOVIMIENTOS: lista, búsqueda y filtros
-   ========================================================= */
 const F = { q: '', cat: '', type: '', all: false };
 addView('movs', {
   label: 'Movimientos', icon: '☰', order: 20,
@@ -607,9 +583,6 @@ addView('movs', {
   },
 });
 
-/* =========================================================
-   MÁS: categorías, fijos, tema, sesión
-   ========================================================= */
 function openCategories() {
   sheet(`<h3>Categorías</h3>
     <div class="seg" id="kSeg" style="margin-bottom:8px"><button data-v="gasto" class="on">Gastos</button><button data-v="ingreso">Ingresos</button></div>
@@ -713,9 +686,7 @@ addView('more', {
     $$('.item', main).forEach(b => b.onclick = () => items[b.dataset.i].action());
   },
 });
-/* =========================================================
-   IMPORTAR RESÚMENES DE MERCADO PAGO (CSV, PDF o texto)
-   ========================================================= */
+
 const KEYWORDS = {
   supermercado: ['carrefour', 'coto', 'jumbo', 'disco', 'vea', 'changomas', 'chango mas', 'dia tienda', 'supermercado', 'super ', 'walmart', 'la anonima', 'diarco', 'maxiconsumo', 'makro', 'vital'],
   transporte: ['sube', 'uber', 'cabify', 'didi', 'ypf', 'shell', 'axion', 'puma energy', 'peaje', 'trenes', 'colectivo', 'estacionamiento', 'autopista'],
@@ -729,7 +700,6 @@ const KEYWORDS = {
 const INCOME_WORDS = /(recibi|recibida|recibido|cobro|cobraste|ingreso|acreditaci|devoluci|reintegro|rendimiento|reembolso|liquidacion de dinero|venta)/;
 const STOP = new Set(['compra', 'pago', 'pagaste', 'pagos', 'en', 'de', 'del', 'a', 'al', 'la', 'el', 'los', 'las', 'con', 'por', 'qr', 'mercado', 'mercadopago', 'mp', 'transferencia', 'enviada', 'recibida', 'recibido', 'debito', 'automatico', 'tarjeta', 'cuotas', 'cuota', 'dinero', 'cobro', 'movimiento', 'operacion', 'suscripcion', 'liquidacion', 'link', 'servicio', 'online', 'srl', 'sa', 'sas', 'y', 'n']);
 
-// "Pago en CARREFOUR 123 SUC 45" → "carrefour"
 function ruleKey(desc) {
   const words = norm(desc).split(' ').filter(w => w && !STOP.has(w) && !/\d/.test(w) && w.length > 1);
   return words.slice(0, 2).join(' ');
@@ -741,7 +711,6 @@ function suggestCategory(desc, type) {
     const c = catById(r.category_id);
     if (c && c.kind === type && n.includes(' ' + r.pattern + ' ')) return { id: c.id, learned: true };
   }
-  // coincidencia parcial: "carrefour express" también sirve para "carrefour market"
   for (const r of rules) {
     const c = catById(r.category_id), w = r.pattern.split(' ')[0];
     if (c && c.kind === type && w.length >= 5 && n.includes(' ' + w + ' ')) return { id: c.id, learned: true };
@@ -758,7 +727,6 @@ function suggestCategory(desc, type) {
   return { id: fallback?.id || null, learned: false };
 }
 
-/* ---- parseo de fechas ---- */
 function parseDate(s) {
   s = String(s || '').trim();
   let m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
@@ -771,20 +739,17 @@ function parseDate(s) {
   return null;
 }
 
-/* ---- CSV ---- */
 function parseCSVText(text) {
-  const first = text.split(/?
-/).find(l => l.trim()) || '';
-  const delim = [';', ',', '	'].map(d => [d, first.split(d).length]).sort((a, b) => b[1] - a[1])[0][0];
+  const first = text.split(/\r?\n/).find(l => l.trim()) || '';
+  const delim = [';', ',', '\t'].map(d => [d, first.split(d).length]).sort((a, b) => b[1] - a[1])[0][0];
   const rows = []; let row = [], cell = '', q = false;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (q) { if (ch === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += ch; }
     else if (ch === '"') q = true;
     else if (ch === delim) { row.push(cell); cell = ''; }
-    else if (ch === '
-') { row.push(cell); rows.push(row); row = []; cell = ''; }
-    else if (ch !== '') cell += ch;
+    else if (ch === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; }
+    else if (ch !== '\r') cell += ch;
   }
   if (cell || row.length) { row.push(cell); rows.push(row); }
   return rows.filter(r => r.some(c => c.trim()));
@@ -813,12 +778,10 @@ function movesFromCSV(text) {
   return out;
 }
 
-/* ---- texto (PDF o pegado) ---- */
-const DATE_START = /^(\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4}|\d{4}-\d{2}-\d{2}|\d{1,2} (?:de )?(?:ene|feb|mar|abr|may|jun|jul|ago|sep|set|oct|nov|dic)[a-z]* (?:de )?\d{4})\s*(.*)$/i;
-const AMOUNT_RE = /(-\s*)?\$\s*(-\s*)?\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|(-\s*)?\d{1,3}(?:\.\d{3})*,\d{2}/g;
+const DATE_START = /^(\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4}|\d{4}-\d{2}-\d{2}|\d{1,2} (?:de )?(?:ene|feb|mar|abr|may|jun|jul|ago|sep|set|oct|nov|dic)[a-z]* (?:de )?\d{4})\b\s*(.*)$/i;
+const AMOUNT_RE = /(-\s*)?\$\s*(-\s*)?\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|(-\s*)?\b\d{1,3}(?:\.\d{3})*,\d{2}\b/g;
 function movesFromText(text) {
-  const lines = text.split(/?
-/).map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const lines = text.split(/\r?\n/).map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
   const recs = []; let cur = null;
   for (const l of lines) {
     const m = l.match(DATE_START);
@@ -829,14 +792,13 @@ function movesFromText(text) {
   for (const r of recs) {
     const found = [...r.text.matchAll(AMOUNT_RE)];
     if (!found.length) continue;
-    const f = found[0];                       // MP: Valor | Saldo → el primero es el movimiento
+    const f = found[0];
     const raw = f[0];
     const n = parseAmount(raw.replace(/\s/g, ''));
     if (!n || isNaN(n)) continue;
-    let desc = r.text.slice(0, f.index).replace(/\d{8,}/g, '').replace(/\s+/g, ' ').trim();
+    let desc = r.text.slice(0, f.index).replace(/\b\d{8,}\b/g, '').replace(/\s+/g, ' ').trim();
     out.push({ date: r.date, desc: desc || 'Movimiento', amount: Math.abs(n), type: n < 0 ? 'gasto' : null });
   }
-  // Si el resumen no usa signos, decidimos por palabras clave
   const signed = out.some(o => o.type === 'gasto');
   out.forEach(o => { if (!o.type) o.type = signed ? 'ingreso' : (INCOME_WORDS.test(norm(o.desc)) ? 'ingreso' : 'gasto'); });
   return out;
@@ -860,11 +822,9 @@ async function pdfToText(file) {
     }
     rows.sort((a, b) => b.y - a.y).forEach(r => lines.push(r.parts.sort((a, b) => a.x - b.x).map(p => p.s).join(' ')));
   }
-  return lines.join('
-');
+  return lines.join('\n');
 }
 
-/* ---- duplicados ---- */
 function withHashes(moves) {
   const seen = {};
   return moves.map(m => {
@@ -877,7 +837,6 @@ function withHashes(moves) {
   });
 }
 
-/* ---- pantalla ---- */
 function openImport() {
   sheet(`<h3>Importar resumen de Mercado Pago</h3>
     <p class="muted" style="margin-top:-6px;font-size:14px">En la app de MP: Tu dinero → Resumen de cuenta (o Actividad) → descargar CSV o PDF.</p>
@@ -896,8 +855,7 @@ function openImport() {
           else { const t = await file.text(); moves = movesFromCSV(t); if (!moves?.length) moves = movesFromText(t); }
         } else {
           const t = $('#iText', el).value;
-          moves = /[;	]/.test(t.split('
-')[0]) ? movesFromCSV(t) : null;
+          moves = /[;\t]/.test(t.split('\n')[0]) ? movesFromCSV(t) : null;
           if (!moves?.length) moves = movesFromText(t);
         }
         if (!moves?.length) { $('#iMsg', el).textContent = 'No encontré movimientos. Probá con el CSV o pegá el texto.'; return; }
@@ -935,7 +893,6 @@ function reviewImport(moves) {
         $('input', row).onchange = e => { it.on = e.target.checked; row.classList.toggle('off', !it.on); sums(); };
         $('select', row).onchange = e => {
           it.cat = e.target.value; it.changed = true;
-          // aplicar lo aprendido al resto de la lista con la misma descripción
           const k = ruleKey(it.desc);
           if (k) items.forEach(o => { if (o !== it && !o.changed && o.type === it.type && ruleKey(o.desc) === k) o.cat = it.cat; });
           draw();
@@ -950,7 +907,6 @@ function reviewImport(moves) {
       for (const it of sel) {
         put('transactions', { id: uuid(), type: it.type, amount: Math.round(it.amount * 100) / 100, category_id: it.cat || null, date: it.date, note: it.desc.slice(0, 120), method: 'Mercado Pago', income_kind: it.type === 'ingreso' ? 'variable' : null, import_hash: it.hash, source: 'mercadopago', created_at: new Date().toISOString() }, { silent: true });
       }
-      // aprender: descripción → categoría
       let learned = 0;
       for (const it of items.filter(i => i.changed && i.cat)) {
         const k = ruleKey(it.desc); if (!k) continue;
@@ -977,10 +933,7 @@ function openRules() {
   });
 }
 MoreItems.push({ icon: '📥', label: 'Importar resumen de Mercado Pago', action: openImport }, { icon: '🧠', label: 'Reglas aprendidas', action: openRules });
-/* =========================================================
-   PRESUPUESTOS AUTOMÁTICOS
-   ========================================================= */
-// Promedios de los meses cerrados anteriores (hasta 6, idealmente 3 o más)
+
 function history(refYM, maxMonths = 6) {
   const months = [];
   for (let i = 1; i <= 24 && months.length < maxMonths; i++) {
@@ -996,8 +949,6 @@ function history(refYM, maxMonths = 6) {
   Object.keys(avgCat).forEach(k => avgCat[k] /= n);
   return { months, avgIng: ing / n, avgGas: gas / n, avgCat };
 }
-// Propuesta: lo que gastás en promedio, recortado para que entre en lo que ganás
-// dejando un 10% para ahorro. Redondeado a $1.000.
 function proposeBudgets(refYM) {
   const h = history(refYM);
   const target = h.avgIng > 0 ? h.avgIng * 0.9 : h.avgGas;
@@ -1018,7 +969,6 @@ function budgetStatus(ym) {
   const totalSpent = Object.values(spent).reduce((s, v) => s + v, 0);
   return { rows, totalBudget, totalSpent, alerts: rows.filter(r => r.budget > 0 && r.p >= 80) };
 }
-// Cuánto queda por día en el resto del mes (si es el mes actual)
 function perDay(ym) {
   const st = budgetStatus(ym), t = totals(ym);
   const isCur = ym === curYM();
@@ -1101,9 +1051,7 @@ addView('budget', {
     $('#bOpen2', main)?.addEventListener('click', openBudgetEditor);
   },
 });
-/* =========================================================
-   DASHBOARD
-   ========================================================= */
+
 function donutSVG(parts, size = 132) {
   const total = parts.reduce((s, p) => s + p.v, 0);
   const r = 52, C = 2 * Math.PI * r;
@@ -1167,7 +1115,6 @@ addView('home', {
   },
 });
 
-/* ---------- inicio ---------- */
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 boot();
 </script>
