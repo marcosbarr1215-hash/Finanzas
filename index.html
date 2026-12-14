@@ -166,7 +166,7 @@ function parseAmount(s) {
   const n = parseFloat(t);
   return isNaN(n) ? NaN : (neg ? -n : n);
 }
-const norm = s => String(s ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9ñ ]/g, ' ').replace(/\s+/g, ' ').trim();
+const norm = s => String(s ?? '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9ñ ]/g, ' ').replace(/\s+/g, ' ').trim();
 
 const METHODS = ['Efectivo', 'Débito', 'Crédito', 'Mercado Pago', 'Transferencia'];
 const DEFAULT_CATS = [
@@ -185,7 +185,7 @@ const S = {
   data: Object.fromEntries(TABLES.map(t => [t, []])),
   queue: [],
   ui: { tab: 'home', month: curYM(), theme: 'auto', lastMethod: 'Débito' },
-  user: null, sb: null, syncing: false,
+  user: null, sb: null, syncing: false, startingUid: null, pulledOnce: false,
 };
 try { Object.assign(S.data, JSON.parse(localStorage.getItem(LS.data) || '{}')); } catch {}
 try { S.queue = JSON.parse(localStorage.getItem(LS.queue) || '[]'); } catch {}
@@ -201,10 +201,12 @@ const catName = id => catById(id)?.name || 'Sin categoría';
 
 /* ---------- escritura: local primero, después la nube ---------- */
 function put(table, row, { silent } = {}) {
-  row.user_id = S.user?.id;
+  if (!S.user?.id) return;
+  row.user_id = S.user.id;
   const arr = S.data[table];
   const i = arr.findIndex(r => r.id === row.id);
   if (i > -1) arr[i] = { ...arr[i], ...row }; else arr.push(row);
+  S.queue = S.queue.filter(q => !(q.t === table && q.op === 'upsert' && q.row?.id === row.id));
   S.queue.push({ t: table, op: 'upsert', row: { ...(i > -1 ? arr[i] : row) } });
   saveLocal();
   if (!silent) { render(); flush(); }
@@ -227,18 +229,20 @@ async function flush() {
     while (S.queue.length) {
       const q = S.queue[0];
       let error;
-      if (q.op === 'upsert') ({ error } = await S.sb.from(q.t).upsert(cleanRow(q.t, q.row)));
-      else ({ error } = await S.sb.from(q.t).delete().eq('id', q.id));
+      if (q.op === 'upsert') ({ error } = await S.sb.from(q.t).upsert({ ...cleanRow(q.t, q.row), user_id: S.user.id }));
+      else ({ error } = await S.sb.from(q.t).delete().eq('id', q.id).eq('user_id', S.user.id));
       if (error) {
         const net = !error.code && /fetch|network|Failed/i.test(error.message || '');
         if (net) break;                       // sin conexión: queda en cola
         if (error.code === '23505' && q.t === 'transactions') {
           // ya existe (recurrente o importado desde otro dispositivo): lo descartamos
           S.data.transactions = S.data.transactions.filter(r => r.id !== q.row.id);
-        } else {
-          console.warn('Error de sincronización', q, error);
-          toast('No se pudo guardar un cambio en la nube: ' + (error.message || error.code));
+          S.queue.shift(); saveLocal();
+          continue;
         }
+        console.warn('Error de sincronización', q, error);
+        toast('Error al sincronizar (' + (error.code || 'API') + '): ' + (error.message || 'revisá RLS'));
+        break;
       }
       S.queue.shift(); saveLocal();
     }
@@ -247,17 +251,19 @@ async function flush() {
 }
 
 async function pull() {
-  if (!S.sb || !S.user || !navigator.onLine) return;
+  if (!S.sb || !S.user || !navigator.onLine) return false;
   await flush();
-  if (S.queue.length) return;                  // no pisar cambios sin subir
+  if (S.queue.length) return false;            // no pisar cambios sin subir
   try {
     const res = await Promise.all(TABLES.map(t => S.sb.from(t).select('*').range(0, 19999)));
     if (res.some(r => r.error)) throw res.find(r => r.error).error;
     TABLES.forEach((t, i) => {
       S.data[t] = res[i].data.map(r => t === 'transactions' || t === 'recurring' || t === 'budgets' ? { ...r, amount: Number(r.amount) } : r);
     });
+    S.pulledOnce = true;
     saveLocal();
-  } catch (e) { console.warn('pull', e); }
+    return true;
+  } catch (e) { console.warn('pull', e); return false; }
 }
 
 function setSyncDot() {
@@ -271,13 +277,14 @@ document.addEventListener('visibilitychange', async () => { if (!document.hidden
 
 /* ---------- arranque de datos ---------- */
 function seedCategories() {
-  if (S.data.categories.length) return false;
+  if (!S.pulledOnce || S.data.categories.length) return false;
   DEFAULT_CATS.forEach(([name, color, kind], i) => put('categories', { id: uuid(), name, color, kind, sort: i }, { silent: true }));
   return true;
 }
 
 // Gastos/ingresos fijos: crea el movimiento de cada mes (sin duplicar)
 function generateRecurring() {
+  if (!S.pulledOnce) return false;
   const now = curYM(), today = Number(todayISO().slice(8));
   let changed = false;
   for (const r of S.data.recurring) {
@@ -471,7 +478,7 @@ function getCfg() {
 function configScreen() {
   $('#app').innerHTML = `<div class="login card">
     <h1>⚙️ Conectar Supabase</h1>
-    <p class="muted" style="text-align:center">Se hace una sola vez. Lo encontrás en Supabase → Project Settings → API.</p>
+    <p class="muted" style="text-align:center">Se hace una sola vez. Lo encontrás en Supabase → Project Settings → Data API / API Keys.</p>
     <label class="f">Project URL</label><input id="cUrl" class="i" placeholder="https://xxxx.supabase.co">
     <label class="f">anon public key</label><textarea id="cKey" class="i" rows="3" placeholder="eyJhbGciOi..."></textarea>
     <button class="btn" id="cSave" style="margin-top:16px">Guardar</button></div>`;
@@ -507,13 +514,26 @@ function loginScreen() {
 }
 
 async function startApp(user) {
-  const prev = localStorage.getItem('fin_uid');
-  if (prev && prev !== user.id) { S.data = Object.fromEntries(TABLES.map(t => [t, []])); S.queue = []; saveLocal(); }
-  localStorage.setItem('fin_uid', user.id);
-  S.user = user;
-  shell(); render();
-  await pull();
-  afterSync();
+  if (!user?.id) return;
+  if (S.startingUid === user.id || S.user?.id === user.id) return;
+  S.startingUid = user.id;
+  try {
+    const prev = localStorage.getItem('fin_uid');
+    if (prev && prev !== user.id) {
+      S.data = Object.fromEntries(TABLES.map(t => [t, []]));
+      S.queue = [];
+      S.pulledOnce = false;
+      saveLocal();
+    }
+    localStorage.setItem('fin_uid', user.id);
+    S.user = user;
+    shell();
+    render();
+    await pull();
+    afterSync();
+  } finally {
+    S.startingUid = null;
+  }
 }
 
 async function boot() {
@@ -521,18 +541,24 @@ async function boot() {
   const cfg = getCfg();
   if (!cfg) return configScreen();
   S.sb = createClient(cfg.url, cfg.anonKey, { auth: { persistSession: true, autoRefreshToken: true } });
-  const { data } = await S.sb.auth.getSession();
   S.sb.auth.onAuthStateChange((ev, session) => {
-    if (ev === 'SIGNED_IN' && session && S.user?.id !== session.user.id) startApp(session.user);
-    if (ev === 'SIGNED_OUT') { S.user = null; loginScreen(); }
+    if (ev === 'SIGNED_OUT') {
+      S.user = null;
+      S.pulledOnce = false;
+      loginScreen();
+    } else if (session?.user) {
+      startApp(session.user);
+    }
   });
-  if (data.session) startApp(data.session.user); else loginScreen();
+  const { data } = await S.sb.auth.getSession();
+  if (data.session?.user) await startApp(data.session.user);
+  else if (!S.startingUid) loginScreen();
 }
 
 async function logout() {
   if (S.queue.length && !confirm('Hay cambios sin sincronizar. Si salís ahora se pierden. ¿Salir igual?')) return;
   await S.sb.auth.signOut();
-  S.data = Object.fromEntries(TABLES.map(t => [t, []])); S.queue = []; saveLocal();
+  S.data = Object.fromEntries(TABLES.map(t => [t, []])); S.queue = []; S.pulledOnce = false; saveLocal();
   S.user = null; loginScreen();
 }
 
@@ -604,7 +630,7 @@ function openCategories() {
         $('[data-del]', li).onclick = () => {
           const n = S.data.transactions.filter(t => t.category_id === c.id).length;
           if (!confirm(n ? `"${c.name}" tiene ${n} movimientos que van a quedar sin categoría. ¿Borrar igual?` : `¿Borrar "${c.name}"?`)) return;
-          S.data.transactions.forEach(t => { if (t.category_id === c.id) t.category_id = null; });
+          S.data.transactions.forEach(t => { if (t.category_id === c.id) put('transactions', { ...t, category_id: null }, { silent: true }); });
           S.data.budgets.filter(b => b.category_id === c.id).forEach(b => del('budgets', b.id, { silent: true }));
           S.data.rules.filter(r => r.category_id === c.id).forEach(r => del('rules', r.id, { silent: true }));
           del('categories', c.id); draw();
@@ -747,16 +773,18 @@ function parseDate(s) {
 
 /* ---- CSV ---- */
 function parseCSVText(text) {
-  const first = text.split(/\r?\n/).find(l => l.trim()) || '';
-  const delim = [';', ',', '\t'].map(d => [d, first.split(d).length]).sort((a, b) => b[1] - a[1])[0][0];
+  const first = text.split(/?
+/).find(l => l.trim()) || '';
+  const delim = [';', ',', '	'].map(d => [d, first.split(d).length]).sort((a, b) => b[1] - a[1])[0][0];
   const rows = []; let row = [], cell = '', q = false;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (q) { if (ch === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += ch; }
     else if (ch === '"') q = true;
     else if (ch === delim) { row.push(cell); cell = ''; }
-    else if (ch === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; }
-    else if (ch !== '\r') cell += ch;
+    else if (ch === '
+') { row.push(cell); rows.push(row); row = []; cell = ''; }
+    else if (ch !== '') cell += ch;
   }
   if (cell || row.length) { row.push(cell); rows.push(row); }
   return rows.filter(r => r.some(c => c.trim()));
@@ -786,10 +814,11 @@ function movesFromCSV(text) {
 }
 
 /* ---- texto (PDF o pegado) ---- */
-const DATE_START = /^(\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4}|\d{4}-\d{2}-\d{2}|\d{1,2} (?:de )?(?:ene|feb|mar|abr|may|jun|jul|ago|sep|set|oct|nov|dic)[a-z]* (?:de )?\d{4})\b\s*(.*)$/i;
-const AMOUNT_RE = /(-\s*)?\$\s*(-\s*)?\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|(-\s*)?\b\d{1,3}(?:\.\d{3})*,\d{2}\b/g;
+const DATE_START = /^(\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4}|\d{4}-\d{2}-\d{2}|\d{1,2} (?:de )?(?:ene|feb|mar|abr|may|jun|jul|ago|sep|set|oct|nov|dic)[a-z]* (?:de )?\d{4})\s*(.*)$/i;
+const AMOUNT_RE = /(-\s*)?\$\s*(-\s*)?\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|(-\s*)?\d{1,3}(?:\.\d{3})*,\d{2}/g;
 function movesFromText(text) {
-  const lines = text.split(/\r?\n/).map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const lines = text.split(/?
+/).map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
   const recs = []; let cur = null;
   for (const l of lines) {
     const m = l.match(DATE_START);
@@ -804,7 +833,7 @@ function movesFromText(text) {
     const raw = f[0];
     const n = parseAmount(raw.replace(/\s/g, ''));
     if (!n || isNaN(n)) continue;
-    let desc = r.text.slice(0, f.index).replace(/\b\d{8,}\b/g, '').replace(/\s+/g, ' ').trim();
+    let desc = r.text.slice(0, f.index).replace(/\d{8,}/g, '').replace(/\s+/g, ' ').trim();
     out.push({ date: r.date, desc: desc || 'Movimiento', amount: Math.abs(n), type: n < 0 ? 'gasto' : null });
   }
   // Si el resumen no usa signos, decidimos por palabras clave
@@ -831,7 +860,8 @@ async function pdfToText(file) {
     }
     rows.sort((a, b) => b.y - a.y).forEach(r => lines.push(r.parts.sort((a, b) => a.x - b.x).map(p => p.s).join(' ')));
   }
-  return lines.join('\n');
+  return lines.join('
+');
 }
 
 /* ---- duplicados ---- */
@@ -866,7 +896,8 @@ function openImport() {
           else { const t = await file.text(); moves = movesFromCSV(t); if (!moves?.length) moves = movesFromText(t); }
         } else {
           const t = $('#iText', el).value;
-          moves = /[;\t]/.test(t.split('\n')[0]) ? movesFromCSV(t) : null;
+          moves = /[;	]/.test(t.split('
+')[0]) ? movesFromCSV(t) : null;
           if (!moves?.length) moves = movesFromText(t);
         }
         if (!moves?.length) { $('#iMsg', el).textContent = 'No encontré movimientos. Probá con el CSV o pegá el texto.'; return; }
