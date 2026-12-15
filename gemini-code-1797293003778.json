@@ -1,0 +1,10 @@
+{
+  "id": "192019342798",
+  "fecha": "2026-11-27",
+  "descripcion": "Pago con QR Mia supermercado",
+  "monto": -4700.00,
+  "tipo": "gasto_operativo",
+  "categoria": "Alimentación",
+  "es_recurrente": false,
+  "notas": ""
+}
